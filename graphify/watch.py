@@ -2415,6 +2415,18 @@ def _reconcile_graph_html(out: Path, graph_data: dict) -> str | None:
     return "rendered"
 
 
+_PENDING_REPORT = "Graph report pending. Run graphify update to regenerate this report.\n"
+
+
+def _report_needs_rebuild(path: Path) -> bool:
+    """Treat a missing report or an interrupted clustered publication as unfinished."""
+    try:
+        with path.open(encoding="utf-8") as stream:
+            return stream.read(len(_PENDING_REPORT) + 1) == _PENDING_REPORT
+    except FileNotFoundError:
+        return True
+
+
 def _keep_unchanged_clustered_graph(
     graph_tmp: Path,
     existing_graph_data: dict,
@@ -2424,7 +2436,7 @@ def _keep_unchanged_clustered_graph(
     same_graph: bool,
 ) -> bool:
     """Keep a matching graph if the report already matches or can be restored."""
-    report_missing = not report_path.exists()
+    report_missing = _report_needs_rebuild(report_path)
     if not report_missing:
         old_report = report_path.read_text(encoding="utf-8")
         if _report_for_compare(old_report) != _report_for_compare(report):
@@ -2669,7 +2681,7 @@ def _rebuild_code(
         )
 
         report_path = out / "GRAPH_REPORT.md"
-        report_missing = not no_cluster and not report_path.exists()
+        report_missing = not no_cluster and _report_needs_rebuild(report_path)
         if changed_paths is None and not force:
             if (
                 not report_missing
@@ -3591,6 +3603,11 @@ def _rebuild_code(
             (out / _HTML_STALE_MARKER).touch()
             from graphify.export import backup_if_protected as _backup
             _backup(out)
+            # A receipt admits the graph before its derived report is ready.
+            # Withdraw the old report first so a kill leaves an explicit retry
+            # signal for readers and for every unchanged-input fast path.
+            if not report_missing:
+                write_text_atomic(report_path, _PENDING_REPORT)
             try:
                 publish_graph_json(existing_graph, candidate_graph_data)
             finally:

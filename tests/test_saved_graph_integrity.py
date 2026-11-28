@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import networkx as nx
 import pytest
@@ -187,3 +188,38 @@ def test_canonical_to_json_republishes_semantic_citation(tmp_path):
     assert receipt.read_bytes() != before
     data = read_graph_json(path)
     assert next(n for n in data["nodes"] if n["id"] == "semantic")["source_location"] == "L22"
+
+
+def test_interrupted_clustered_update_recovers_report(tmp_path, monkeypatch):
+    """A retry must rebuild a report interrupted after a valid graph receipt."""
+    from graphify import paths
+
+    source = tmp_path / "sample.py"
+    source.write_text("def first(): pass\n", encoding="utf-8")
+    args = ("update", str(tmp_path))
+    _cli(monkeypatch, *args)
+    output = tmp_path / "graphify-out"
+    report = output / "GRAPH_REPORT.md"
+    previous = report.read_text(encoding="utf-8")
+    source.write_text("def first(): pass\ndef second(): return first()\n", encoding="utf-8")
+
+    class Interrupted(BaseException):
+        pass
+
+    replace = paths._atomic_replace
+
+    def stop_after_receipt(path, writer):
+        replace(path, writer)
+        if Path(path) == output / ".graphify_integrity.json":
+            raise Interrupted
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(paths, "_atomic_replace", stop_after_receipt)
+        with pytest.raises(Interrupted):
+            _cli(stopped, *args)
+    graph = read_graph_json(output / "graph.json")
+    assert any(n["label"] == "second()" for n in graph["nodes"])
+    assert report.read_text(encoding="utf-8") != previous
+    _cli(monkeypatch, *args)
+    summary = f"{len(graph['nodes'])} nodes · {len(graph['links'])} edges"
+    assert summary in report.read_text(encoding="utf-8")
