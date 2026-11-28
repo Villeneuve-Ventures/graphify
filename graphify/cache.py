@@ -1115,7 +1115,8 @@ def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
                 prompt_file: "str | Path | None" = None,
                 allow_legacy: bool = True,
                 allow_partial: bool = False,
-                salt: str | None = None) -> dict | None:
+                salt: str | None = None,
+                allow_completed_empty: bool = False) -> dict | None:
     """Return cached extraction for this file if hash matches, else None.
 
     Cache key: SHA256 of file contents.
@@ -1148,6 +1149,9 @@ def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
     depends on more than the file's bytes — a file the project remaps to
     another language (#2961) parses to a different graph from the same
     content, so it must not hit the entry produced under the old extractor.
+    With ``allow_completed_empty``, an otherwise empty semantic entry can be
+    replayed when its producer stored ``complete_source: True`` after verifying
+    source-level completion. Partial entries still follow ``allow_partial``.
     Returns None if no cache entry or file has changed.
     """
     global _legacy_semantic_hits, _corrupt_cache_entries
@@ -1188,16 +1192,16 @@ def load_cached(path: Path, root: Path = Path("."), kind: str = "ast",
         # across chunks without losing the truncated one (it stays partial).
         if not allow_partial and isinstance(result, dict) and result.get("partial"):
             return None
-        # A semantic entry with zero nodes and zero hyperedges is invalid (#2927):
-        # an edge-only or empty result (e.g. LLM omitted entities for the file)
-        # is not a valid standalone extraction. Treating it as a cache MISS
-        # ensures the file is re-dispatched and retried (#933/#1666).
+        # Legacy producers do not distinguish an intentionally empty result
+        # from an omitted or truncated extraction (#2927). Only a caller using
+        # source-level completion evidence can opt into caching that result.
         if (
             not allow_partial
             and kind.startswith("semantic")
             and isinstance(result, dict)
             and not result.get("nodes")
             and not result.get("hyperedges")
+            and not (allow_completed_empty and result.get("complete_source") is True)
         ):
             return None
         if (

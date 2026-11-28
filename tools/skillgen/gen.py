@@ -41,6 +41,7 @@ REPO_ROOT = SKILLGEN_DIR.parent.parent
 FRAGMENTS_DIR = SKILLGEN_DIR / "fragments"
 EXPECTED_DIR = SKILLGEN_DIR / "expected"
 PLATFORMS_TOML = SKILLGEN_DIR / "platforms.toml"
+_INLINE_DISPATCHES = frozenset({"codex-agenttask", "opencode-mention"})
 
 # Immutable coverage baseline for --audit-coverage. The working-tree skill bodies
 # are being replaced by the lean core, so the audit reads each host's v8 body
@@ -602,6 +603,32 @@ def _render_core(platform: Platform) -> str:
         .replace("@@HOOKS_TARGET@@", platform.hooks_target)
         .replace("@@EXTRA@@", extra)
     )
+    if platform.dispatch in _INLINE_DISPATCHES:
+        start = body.index("**Step B0")
+        end = body.index("**Step B1", start)
+        body = body[:start] + _read_fragment("collection/inline-prepare.md") + "\n" + body[end:]
+        start = body.index("**Step B3 - Collect")
+        end = body.index("#### Part C", start)
+        allow_serial = platform.dispatch == "opencode-mention"
+        note = (
+            "A current direct aggregate takes precedence over the numbered fallback. "
+            "The fallback admits only numbered files listed by the current batch manifest.\n"
+            if allow_serial else "Codex consumes the inline aggregate directly.\n"
+        )
+        collect = (
+            _read_fragment("collection/inline-collect.md")
+            .replace("@@INLINE_ALLOW_SERIAL@@", str(allow_serial))
+            .replace("@@INLINE_SERIAL_NOTE@@", note)
+        )
+        body = body[:start] + collect + "\n" + body[end:]
+        body = body.replace("@@INLINE_STAGE@@", _read_fragment("collection/inline-stage.md").rstrip())
+        body = body.replace(
+            "rm -f graphify-out/.graphify_detect.json",
+            "rm -f graphify-out/.graphify_inline_batch.json graphify-out/.graphify_inline_results.json "
+            "graphify-out/.graphify_completed_chunks.json graphify-out/.graphify_uncached.txt "
+            "graphify-out/.graphify_detect.json",
+            1,
+        )
     if "@@" in body:
         leftover = sorted(set(re.findall(r"@@\w+@@", body)))
         raise ValueError(f"unfilled core slots for '{platform.key}': {leftover}")
@@ -640,6 +667,23 @@ def _render_agents_md_hooks(platform: Platform) -> str:
     return _normalise(body)
 
 
+def _inline_extraction_prompt(body: str) -> str:
+    """Render the existing content rubric with inline response and coverage rules."""
+    start = body.index("Report the coverage" if "CHUNK_PATH" in body else "Report what you read")
+    end = body.index("\nRules:", start)
+    coverage = _read_fragment("collection/inline-coverage.md")
+    body = body[:start].rstrip() + "\n\n" + coverage + body[end:]
+    if "CHUNK_PATH" in body:
+        end = body.index("Then write the JSON to disk")
+        body = body[:end].rstrip() + "\n```\n"
+        body = body.replace("DEEP_MODE, and CHUNK_PATH", "and DEEP_MODE")
+    return body.replace(
+        '"coverage":{"<FILE_LIST path verbatim>":0}}',
+        '"coverage":{"<FILE_LIST path verbatim>":0},"viewed_images":[],"completed_sources":[]}',
+        1,
+    )
+
+
 def render(platform: Platform) -> list[RenderedArtifact]:
     """Render every committed artifact for one platform.
 
@@ -670,6 +714,8 @@ def render(platform: Platform) -> list[RenderedArtifact]:
             body = _render_agents_md_hooks(platform)
         else:
             body = _read_fragment(references[name])
+        if name == "extraction-spec" and platform.dispatch in _INLINE_DISPATCHES:
+            body = _inline_extraction_prompt(body)
         rel = f"{platform.refs_dst}/{name}.md"
         artifacts.append(RenderedArtifact(rel, body))
     return artifacts

@@ -13,11 +13,17 @@ Read every file COMPLETELY before extracting from it. The Read tool returns at m
 call and reports NO error when it truncates, so a long file silently yields a partial extraction.
 Page with offset/limit until you have seen the last line; never emit nodes for a partly-read file -
 replace-on-re-extract drops that file's existing nodes and re-adds only what you saw, so the unread
-tail is lost and the file is never retried (#2225). Report what you read in a top-level
-"coverage" object mapping each FILE_LIST path to its line count, e.g.
-{"coverage": {"docs/plan.md": 452}} - a short count is caught and retried. Give EVERY path an
-entry: 0 for a file you never opened, with NOTHING emitted for it (never derive nodes from a file
-name), and pages read for a PDF. A missing or 0 entry is treated as unread and retried.
+tail is lost and the file is never retried (#2225).
+
+Give EVERY FILE_LIST path read evidence. Report the exact number of lines read
+for text and pages read for a PDF in the top-level "coverage" object. Report 0
+for a non-image source you never opened and emit nothing for it. Never derive
+claims from a filename or from unread material. List image paths in
+"viewed_images" only after you inspected those images with vision. Include
+individual paths in "completed_sources" only after a successful complete
+read and extraction, even when a file yields zero records. An unopened file
+does not qualify. Report a truly empty text file as completed with 0 lines
+only after opening it. Copy the absolute paths from FILE_LIST verbatim.
 
 Rules:
 - EXTRACTED: relationship explicit in source (import, call, citation)
@@ -35,7 +41,7 @@ Rules:
 Node ID format: lowercase, word characters only (`[^\W]` after casefolding — `[a-z0-9_]` for ASCII input, but non-ASCII letters and digits are kept as-is), no dots or slashes. Format `{stem}_{entity}` where stem is the full repo-relative path with the extension dropped, every segment joined with `_` (each lowercased with non-alphanumeric chars replaced by `_`) and entity is the symbol name similarly normalized. Use every directory level, not just the immediate parent. `src/auth/session.py` + `ValidateToken` → `src_auth_session_validatetoken`. Top-level files use just the filename stem. This must match the AST extractor's ID. Never append chunk or sequence suffixes — IDs must be deterministic from the label alone.
 
 Output exactly this JSON (no other text):
-{"nodes":[{"id":"auth_session_validatetoken","label":"Human Readable Name","file_type":"code|document|paper|image|rationale|concept","source_file":"<FILE_LIST path verbatim>","source_location":null,"source_url":null,"captured_at":null,"author":null,"contributor":null}],"edges":[{"source":"node_id","target":"node_id","relation":"calls|implements|references|cites|conceptually_related_to|shares_data_with|semantically_similar_to|rationale_for","confidence":"EXTRACTED|INFERRED|AMBIGUOUS","confidence_score":1.0,"source_file":"<FILE_LIST path verbatim>","source_location":null,"weight":1.0}],"hyperedges":[{"id":"snake_case_id","label":"Human Readable Label","nodes":["node_id1","node_id2","node_id3"],"relation":"participate_in|implement|form","confidence":"EXTRACTED|INFERRED","confidence_score":0.75,"source_file":"<FILE_LIST path verbatim>"}],"input_tokens":0,"output_tokens":0,"coverage":{"<FILE_LIST path verbatim>":0}}
+{"nodes":[{"id":"auth_session_validatetoken","label":"Human Readable Name","file_type":"code|document|paper|image|rationale|concept","source_file":"<FILE_LIST path verbatim>","source_location":null,"source_url":null,"captured_at":null,"author":null,"contributor":null}],"edges":[{"source":"node_id","target":"node_id","relation":"calls|implements|references|cites|conceptually_related_to|shares_data_with|semantically_similar_to|rationale_for","confidence":"EXTRACTED|INFERRED|AMBIGUOUS","confidence_score":1.0,"source_file":"<FILE_LIST path verbatim>","source_location":null,"weight":1.0}],"hyperedges":[{"id":"snake_case_id","label":"Human Readable Label","nodes":["node_id1","node_id2","node_id3"],"relation":"participate_in|implement|form","confidence":"EXTRACTED|INFERRED","confidence_score":0.75,"source_file":"<FILE_LIST path verbatim>"}],"input_tokens":0,"output_tokens":0,"coverage":{"<FILE_LIST path verbatim>":0},"viewed_images":[],"completed_sources":[]}
 
 source_file RULE: set source_file to the FILE_LIST path for that file VERBATIM (absolute, no shortening to basename, no re-relativizing, no separator change). Keeps full build and --update on one base so build_merge's replace matches instead of duplicating.
 ```

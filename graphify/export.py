@@ -25,11 +25,13 @@ from graphify.paths import (
 )
 
 from graphify.exporters.graphdb import push_to_falkordb, push_to_neo4j  # noqa: E402,F401
+from graphify.saved_graph import RECEIPT_NAME
 
 
 # Artifacts worth preserving across rebuilds (non-regenerable without LLM or curation).
 _BACKUP_ARTIFACTS = [
     "graph.json",
+    RECEIPT_NAME,
     "GRAPH_REPORT.md",
     ".graphify_labels.json",
     ".graphify_analysis.json",
@@ -46,6 +48,10 @@ def backup_if_protected(out_dir: Path) -> "Path | None":
     - .graphify_semantic_marker is present (graph cost real LLM tokens), or
     - .graphify_labels.json contains at least one non-default community label
       (graph has been curated by a human or skill).
+
+    A managed graph's receipt is copied with its graph for restoration to
+    the original output directory. The backup directory has a distinct
+    identity and cannot admit that graph in place.
 
     Returns the backup folder path, or None if no backup was taken.
     Never raises — backup failure prints a warning but never blocks the write.
@@ -266,9 +272,9 @@ def _load_existing_graph_nodes(path: "str | Path"):
       - ``None`` when there is verifiably nothing to protect — absent, empty, or
         over the size cap (matching how :func:`to_json` lets the new graph
         replace an empty/oversized file);
-      - :data:`MALFORMED_GRAPH` when the file is present and non-empty but
-        unparseable — the caller must treat this as fail-closed (refuse to
-        overwrite), mirroring to_json's #479 handling of a corrupt/mid-write file.
+      - :data:`MALFORMED_GRAPH` for an unparseable, non-empty legacy file.
+
+    A failed managed receipt raises GraphIntegrityError during the read.
 
     Shared loading logic for :func:`existing_graph_node_count` and
     :func:`existing_graph_node_counts_by_source`, which differ only in how
@@ -283,20 +289,24 @@ def _load_existing_graph_nodes(path: "str | Path"):
     except Exception:
         # Oversized: reading it to compare would be the DoS the cap guards against.
         return None
+    from graphify.paths import read_graph_json
+    from graphify.saved_graph import GraphIntegrityError
+
     try:
-        raw = p.read_text(encoding="utf-8")
+        data = read_graph_json(p)
+    except GraphIntegrityError:
+        raise
+    except json.JSONDecodeError:
+        try:
+            return MALFORMED_GRAPH if p.read_text(encoding="utf-8").strip() else None
+        except (OSError, UnicodeError):
+            return MALFORMED_GRAPH
     except Exception:
         # Present but unreadable: fail closed if it has bytes, else nothing to lose.
         try:
             return MALFORMED_GRAPH if p.stat().st_size > 0 else None
         except Exception:
             return None
-    if not raw.strip():
-        return None
-    try:
-        data = json.loads(raw)
-    except Exception:
-        return MALFORMED_GRAPH
     nodes = data.get("nodes") if isinstance(data, dict) else None
     return nodes if isinstance(nodes, list) else MALFORMED_GRAPH
 
@@ -340,6 +350,16 @@ def existing_graph_node_counts_by_source(path: "str | Path"):
 
 
 def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *, force: bool = False, built_at_commit: str | None = None, community_labels: dict[int, str] | None = None, original_links: "list[dict] | None" = None) -> bool:
+    """Serialize graph nodes, stored arcs, and hyperedges with community metadata.
+
+    Refuse an unintended shrink unless force is set. Canonical graph.json
+    publications include an exact-byte receipt. A managed predecessor with
+    failed integrity raises GraphIntegrityError even when force is set.
+    """
+    from graphify.saved_graph import (
+        GraphIntegrityError, is_managed_graph_path, publish_graph_json,
+    )
+    from graphify.paths import read_graph_json
     # Drop #3774 accounting before any write. Extract pops these first; every
     # other caller of to_json (the documented build_merge persist path) does not.
     from graphify.build import take_dedup_remap, take_shrink_accounting
@@ -365,18 +385,34 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
             oversized = False
         if not oversized:
             try:
-                raw = existing_path.read_text(encoding="utf-8")
-            except Exception:
-                raw = ""
-            if not raw.strip():
+                existing_data = read_graph_json(existing_path)
+            except GraphIntegrityError:
+                raise
+            except json.JSONDecodeError as exc:
+                try:
+                    empty = not existing_path.read_text(encoding="utf-8").strip()
+                except (OSError, UnicodeError):
+                    empty = False
+                if not empty:
+                    print(
+                        f"[graphify] WARNING: existing {existing_path} could not be "
+                        f"read to verify the new graph is not smaller ({exc}). "
+                        f"Refusing to overwrite; pass force=True to override.",
+                        file=sys.stderr,
+                    )
+                    return False
+                existing_data = {}
+            except (OSError, UnicodeError):
+                existing_data = {}
+            except ValueError:
+                return False
+            if not existing_data:
                 # Empty/whitespace existing file (e.g. a freshly touched path):
                 # no nodes to lose, so any new graph is a growth — proceed.
                 existing_n = 0
                 existing_nodes = []
             else:
                 try:
-                    existing_data = json.loads(raw)
-                    del raw
                     existing_nodes = existing_data.get("nodes", [])
                     # Only the node list is compared; let the links go now.
                     del existing_data
@@ -540,11 +576,13 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
             if existing_path.exists():
                 from graphify.security import check_graph_file_size_cap
                 check_graph_file_size_cap(existing_path)
-                _prev = json.loads(existing_path.read_text(encoding="utf-8"))
+                _prev = read_graph_json(existing_path)
                 if isinstance(_prev, dict):
                     _prev_hyperedges = _prev.get("hyperedges")
                 # Only the hyperedges are read; do not hold the whole parse.
                 del _prev
+        except GraphIntegrityError:
+            raise
         except Exception:
             _prev_hyperedges = None
         if _prev_hyperedges:
@@ -570,9 +608,12 @@ def to_json(G: nx.Graph, communities: dict[int, list[str]], output_path: str, *,
     commit = built_at_commit if built_at_commit is not None else _git_head(Path(output_path).resolve().parent)
     if commit:
         data["built_at_commit"] = commit
-    from graphify.paths import write_json_atomic
-    # Atomic write: a crash/ENOSPC mid-write must not truncate a good graph.json.
-    write_json_atomic(output_path, data, compact=True)
+    # Scratch and custom-named exports retain the generic serializer. The
+    # canonical artifact is published with its integrity receipt.
+    if is_managed_graph_path(output_path):
+        publish_graph_json(output_path, data)
+    else:
+        write_json_atomic(output_path, data, compact=True)
     return True
 
 

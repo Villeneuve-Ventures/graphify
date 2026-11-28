@@ -2759,16 +2759,16 @@ def _load_existing_graph(graph_path: Path) -> "tuple[list, list, list, bool] | N
     attrs are popped before saving in export.py, so going through the
     NetworkX round-trip loses direction permanently (#760).
 
-    Returns None when the file does not exist. Raises RuntimeError when it
-    exists but cannot be parsed — callers must refuse to overwrite rather
-    than silently replace a possibly-recoverable graph.
+    Returns None for an absent file. Raises GraphIntegrityError for a failed
+    managed receipt or RuntimeError for an unreadable legacy file. Treat these
+    failures as a refusal to replace the saved graph.
     """
     if not graph_path.exists():
         return None
-    from graphify.security import check_graph_file_size_cap
-    check_graph_file_size_cap(graph_path)
+    from graphify.paths import read_graph_json
+
     try:
-        data = json.loads(graph_path.read_text(encoding="utf-8"))
+        data = read_graph_json(graph_path)
     except (json.JSONDecodeError, OSError) as exc:
         raise RuntimeError(
             f"Cannot read {graph_path} for incremental merge: {exc}. "

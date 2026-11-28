@@ -308,8 +308,8 @@ def test_windows_frontmatter_name_and_shell_and_extra():
     assert core.index("## Troubleshooting") < core.index("## Honesty Rules")
 
 
-def test_codex_dispatch_is_agenttask_and_persists_chunk_results():
-    """codex uses native agent dispatch and writes results for shared B3."""
+def test_codex_dispatch_is_agenttask_and_stages_inline_results():
+    """Codex uses native agent dispatch and stages results for inline B3."""
     core, _ = _platform_artifacts("codex")
     assert "spawn_agent" in core
     assert "wait_agent" in core
@@ -319,7 +319,8 @@ def test_codex_dispatch_is_agenttask_and_persists_chunk_results():
     # claude Agent-tool example. The shared Step B3 prose mentions the agent type
     # in a re-run hint, so scope the check to the dispatch block only.
     b2 = core[core.index("**Step B2"):core.index("**Step B3")]
-    assert "graphify-out/.graphify_chunk_NN.json" in b2
+    assert "graphify-out/.graphify_inline_results.json" in b2
+    assert ".graphify_chunk_" not in b2
     assert "Concrete example for 3 chunks" not in b2
     assert "Agent tool call 1" not in b2
 
@@ -1232,7 +1233,7 @@ def test_extraction_spec_writes_chunk_path_when_dispatch_passes_one():
     they used to ship the compact spec, which never named CHUNK_PATH — so a
     subagent following the prompt verbatim returned JSON inline and Step B3
     found no chunk file. Codex is the inverse: its workers return JSON and the
-    orchestrator writes the file, so its spec must not ask for a write.
+    orchestrator stages the aggregate, so its spec must not ask for a write.
     """
     platforms = gen.load_platforms()
     for key, platform in sorted(platforms.items()):

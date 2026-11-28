@@ -532,6 +532,12 @@ def format_affected(
 
 
 def load_graph(path: Path) -> nx.Graph:
+    """Load a saved impact graph with directed arcs and verified managed bytes.
+
+    Accept both saved edge-key spellings and keep the stored parallel-edge
+    flag. An invalid managed receipt raises GraphIntegrityError. File and JSON
+    failures on legacy input raise RuntimeError.
+    """
     import json
     from networkx.readwrite import json_graph
 

@@ -20,7 +20,6 @@ from typing import Callable
 from graphify.paths import (
     GRAPHIFY_OUT as _GRAPHIFY_OUT,
     is_absolute_any_platform,
-    os_replace_with_fallback,
     write_text_atomic,
 )
 
@@ -1232,22 +1231,14 @@ def _reconcile_existing_graph(
     if not existing_graph.exists():
         return result, existing_graph_data
 
-    # Fail-closed load (#2251): reuse build._load_existing_graph, which raises
-    # ValueError when the file exceeds the size cap and RuntimeError when it
-    # exists but cannot be parsed. Those failures must PROPAGATE to the caller
-    # — swallowing them here left existing_graph_data == {}, which _check_shrink
-    # reads as "no baseline, write allowed", so the hook overwrote a graph it
-    # merely failed to READ. A missing file (None) keeps first-build behavior:
-    # reconcile proceeds with an empty baseline and the write is allowed.
-    from graphify.build import _load_existing_graph
-    if _load_existing_graph(existing_graph) is None:
-        return result, existing_graph_data
-    # Cap + parse validated above. Reload as the full dict — reconcile needs
-    # top-level keys (hyperedges, per-node community for _node_community_map,
-    # topology compare) the (nodes, edges, hyperedges) tuple does not carry.
-    # A failure here (e.g. a race rewriting the file) still propagates,
-    # staying fail-closed.
-    existing = json.loads(existing_graph.read_text(encoding="utf-8"))
+    # Reconciliation needs the full dict, including community metadata.
+    # Read one admitted copy so validation and reconciliation use the same bytes.
+    from graphify.paths import read_graph_json
+
+    try:
+        existing = read_graph_json(existing_graph)
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(f"Cannot read {existing_graph} for update: {exc}") from exc
     existing_graph_data = existing
 
     # Backfill tier provenance on legacy items (#2334), mirroring
@@ -2600,6 +2591,8 @@ def _rebuild_code(
     # with a different anchor — see the save_manifest calls below.
     project_root = Path.cwd().resolve() if not watch_path.is_absolute() else watch_root
     report_root = _report_root_label(watch_path)
+    from graphify.saved_graph import GraphIntegrityError, check_graph_predecessor, publish_graph_json
+
     try:
         from graphify.extract import extract, _get_extractor
         from graphify.detect import (
@@ -2614,7 +2607,10 @@ def _rebuild_code(
         from graphify.analyze import god_nodes, surprising_connections, suggest_questions
         from graphify.report import generate
         from graphify.export import to_json
-        from graphify.security import check_graph_file_size_cap
+        from graphify.paths import read_graph_json
+
+        existing_graph = out / "graph.json"
+        check_graph_predecessor(existing_graph)
 
         # Re-apply the excludes the initial extract recorded, so an update/watch/
         # hook rebuild does not silently re-include deliberately excluded paths
@@ -2778,7 +2774,6 @@ def _rebuild_code(
                 code_files.append(p)
                 ast_doc_files.append(p)
 
-        existing_graph = out / "graph.json"
         if not code_files and not existing_graph.exists():
             print("[graphify watch] No code files found - nothing to rebuild.")
             return False
@@ -2800,8 +2795,7 @@ def _rebuild_code(
         semantic_doc_files: set[Path] = set()
         if ast_doc_files and existing_graph.exists():
             try:
-                check_graph_file_size_cap(existing_graph)
-                prior = json.loads(existing_graph.read_text(encoding="utf-8"))
+                prior = read_graph_json(existing_graph)
                 prior_paths = _StoredSourcePaths(
                     prior,
                     out=out,
@@ -2956,8 +2950,7 @@ def _rebuild_code(
         resolution_context_edges: list[dict] = []
         if changed_paths is not None and existing_graph.exists():
             try:
-                check_graph_file_size_cap(existing_graph)
-                ctx_graph = json.loads(existing_graph.read_text(encoding="utf-8"))
+                ctx_graph = read_graph_json(existing_graph)
                 ctx_paths = _StoredSourcePaths(
                     ctx_graph,
                     out=out,
@@ -3292,12 +3285,10 @@ def _rebuild_code(
             # attribute-less phantom (#2873). Any other edge without two declared
             # endpoints is dropped, as build_from_json drops it.
             _finalize_raw_graph_endpoints(candidate_graph_data)
-            candidate_graph_text = _json_text(candidate_graph_data)
             same_graph = False
             if existing_graph.exists():
                 try:
-                    check_graph_file_size_cap(existing_graph)
-                    existing_payload = json.loads(existing_graph.read_text(encoding="utf-8"))
+                    existing_payload = read_graph_json(existing_graph)
                 except Exception as exc:
                     # A load failure is NOT "graph changed" (#2251): refuse to
                     # overwrite a graph we merely failed to read. Normally
@@ -3329,16 +3320,7 @@ def _rebuild_code(
                     return False
                 from graphify.export import backup_if_protected as _backup
                 _backup(out)
-                # Atomic replace via tmp file, matching the clustered path: a
-                # crash mid-write must not leave a truncated graph.json.
-                # os_replace_with_fallback, not a plain Path.replace (#2689):
-                # this function just read existing_graph a few lines up, and
-                # on a VMware HGFS shared folder a replace over a destination
-                # read earlier in the same process raises PermissionError
-                # even on the same drive.
-                graph_tmp = out / ".graph.tmp.json"
-                graph_tmp.write_text(candidate_graph_text, encoding="utf-8")
-                os_replace_with_fallback(graph_tmp, existing_graph)
+                publish_graph_json(existing_graph, candidate_graph_data, ensure_ascii=False)
 
             # Write the scan root only after the candidate graph is accepted,
             # so a refused shrink cannot mismatch graph and marker. See
@@ -3568,8 +3550,7 @@ def _rebuild_code(
         same_graph = False
         if existing_graph.exists():
             try:
-                check_graph_file_size_cap(existing_graph)
-                existing_payload = json.loads(existing_graph.read_text(encoding="utf-8"))
+                existing_payload = read_graph_json(existing_graph)
             except Exception as exc:
                 # A load failure is NOT "graph changed" (#2251): refuse to
                 # overwrite a graph we merely failed to read. Normally
@@ -3610,12 +3591,10 @@ def _rebuild_code(
             (out / _HTML_STALE_MARKER).touch()
             from graphify.export import backup_if_protected as _backup
             _backup(out)
-            # os_replace_with_fallback, not a plain Path.replace (#2689): this
-            # function read existing_graph a few lines up for the same_graph
-            # comparison, and on a VMware HGFS shared folder a replace over a
-            # destination read earlier in the same process raises
-            # PermissionError even on the same drive.
-            os_replace_with_fallback(graph_tmp, existing_graph)
+            try:
+                publish_graph_json(existing_graph, candidate_graph_data)
+            finally:
+                graph_tmp.unlink(missing_ok=True)
             write_text_atomic(report_path, report)
             # Keep the membership signatures in step with the labels we just wrote.
             # Skipping this was the other half of the stale-label bug: labels.json
@@ -3704,6 +3683,9 @@ def _rebuild_code(
         _stamp_build_state()
         return True
 
+    except GraphIntegrityError as exc:
+        print(f"[graphify watch] error: {exc}", file=sys.stderr)
+        return False
     except Exception as exc:
         print(f"[graphify watch] Rebuild failed: {exc}")
         return False

@@ -28,10 +28,11 @@ Fix this **without inventing tokens** by expanding the query against the actual 
 
 1. Extract the token vocabulary from node labels:
 ```bash
-$(cat graphify-out/.graphify_python) -c "
-import json, re
+"$(cat graphify-out/.graphify_python)" -I -B -c "
+import re
 from pathlib import Path
-data = json.loads(Path('graphify-out/graph.json').read_text(encoding='utf-8'))
+from graphify.paths import read_graph_json
+data = read_graph_json('graphify-out/graph.json')
 vocab = set()
 for n in data['nodes']:
     for c in re.findall(r'[^\W\d_]+', n.get('label','') or '', re.UNICODE):
@@ -77,12 +78,12 @@ If the CLI is unavailable, load `graphify-out/graph.json` and run the traversal 
 5. If the graph lacks enough information, say so - do not hallucinate edges.
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
-import sys, json
+"$(cat graphify-out/.graphify_python)" -I -B -c "
+import sys
 from networkx.readwrite import json_graph
-from pathlib import Path
 
-data = json.loads(Path('graphify-out/graph.json').read_text(encoding='utf-8'))
+from graphify.paths import read_graph_json
+data = read_graph_json('graphify-out/graph.json')
 G = json_graph.node_link_graph(data, edges='links')
 
 question = 'QUESTION'
@@ -202,13 +203,13 @@ graphify path "NODE_A" "NODE_B"
 If the CLI is unavailable, run it inline:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
-import json, sys
+"$(cat graphify-out/.graphify_python)" -I -B -c "
+import sys
 import networkx as nx
 from networkx.readwrite import json_graph
-from pathlib import Path
 
-data = json.loads(Path('graphify-out/graph.json').read_text(encoding='utf-8'))
+from graphify.paths import read_graph_json
+data = read_graph_json('graphify-out/graph.json')
 G = json_graph.node_link_graph(data, edges='links')
 
 a_term = 'NODE_A'
@@ -270,13 +271,13 @@ graphify explain "NODE_NAME"
 If the CLI is unavailable, run it inline:
 
 ```bash
-$(cat graphify-out/.graphify_python) -c "
-import json, sys
+"$(cat graphify-out/.graphify_python)" -I -B -c "
+import sys
 import networkx as nx
 from networkx.readwrite import json_graph
-from pathlib import Path
 
-data = json.loads(Path('graphify-out/graph.json').read_text(encoding='utf-8'))
+from graphify.paths import read_graph_json
+data = read_graph_json('graphify-out/graph.json')
 G = json_graph.node_link_graph(data, edges='links')
 
 term = 'NODE_NAME'

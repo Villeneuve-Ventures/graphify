@@ -809,7 +809,12 @@ def main() -> None:
     """Console entry point. Wraps the CLI so that when a downstream consumer closes
     stdout early, graphify treats it as success instead of crashing with an
     unhandled write-to-closed-pipe error and exit 255 — which made CI wrappers and
-    agent harnesses read a successful query as a command failure (#1807)."""
+    agent harnesses read a successful query as a command failure (#1807).
+
+    A failed managed-graph admission exits with code 1 and a diagnostic.
+    """
+    from graphify.saved_graph import GraphIntegrityError
+
     _pin_hash_seed_if_needed()
     try:
         _run_cli()
@@ -818,6 +823,9 @@ def main() -> None:
         # shutdown — outside this try — where a reader that closed the pipe surfaces
         # as a noisy "Exception ignored on flushing sys.stdout" and a nonzero exit.
         sys.stdout.flush()
+    except GraphIntegrityError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
     except BrokenPipeError:
         _silence_broken_pipe()
     except OSError as exc:

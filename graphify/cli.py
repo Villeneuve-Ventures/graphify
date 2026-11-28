@@ -602,8 +602,13 @@ def _handle_unverified_semantic_shrink(
 
 
 def _read_graph_for_extraction(graph_path: Path) -> dict | None:
+    from graphify.paths import read_graph_json
+    from graphify.saved_graph import GraphIntegrityError
+
     try:
-        data = json.loads(graph_path.read_text(encoding="utf-8"))
+        data = read_graph_json(graph_path)
+    except GraphIntegrityError:
+        raise
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -1020,10 +1025,7 @@ def _prune_graph_json_sources(graph_path: Path, stale_sources: list[str]) -> int
     ``stale_sources`` comes from :func:`_stale_graph_sources`, i.e. the
     graph's own ``source_file`` spellings, so exact string matching is enough.
     """
-    try:
-        data = json.loads(graph_path.read_text(encoding="utf-8"))
-    except Exception:
-        return 0
+    data = _read_graph_for_extraction(graph_path)
     if not isinstance(data, dict):
         return 0
     stale = set(stale_sources)
@@ -1055,8 +1057,8 @@ def _prune_graph_json_sources(graph_path: Path, stale_sources: list[str]) -> int
         data["hyperedges"] = kept_hyper
     from graphify.export import backup_if_protected as _backup
     _backup(graph_path.parent)
-    from graphify.paths import write_json_atomic
-    write_json_atomic(graph_path, data, compact=True)
+    from graphify.saved_graph import publish_graph_json
+    publish_graph_json(graph_path, data)
     return n_removed
 
 
@@ -2217,7 +2219,7 @@ def dispatch_command(cmd: str) -> None:
                 i += 2
             else:
                 i += 1
-        gp = Path(graph_path).resolve()
+        gp = Path(graph_path).absolute()
         if not gp.exists():
             print(f"error: graph file not found: {gp}", file=sys.stderr)
             sys.exit(1)
@@ -2364,7 +2366,7 @@ def dispatch_command(cmd: str) -> None:
                 i += 1
             else:
                 i += 1
-        gp = Path(graph_path).resolve()
+        gp = Path(graph_path).absolute()
         if not gp.exists():
             print(f"error: graph file not found: {gp}", file=sys.stderr)
             sys.exit(1)
@@ -2608,7 +2610,7 @@ def dispatch_command(cmd: str) -> None:
         # graph.json (arc order on post-#563 files, _src/_tgt markers on legacy
         # canonicalized files), so respect it unless the caller opts out.
         undirected = direction_flag == "undirected"
-        gp = Path(graph_path).resolve()
+        gp = Path(graph_path).absolute()
         if not gp.exists():
             print(f"error: graph file not found: {gp}", file=sys.stderr)
             sys.exit(1)
@@ -2781,7 +2783,7 @@ def dispatch_command(cmd: str) -> None:
         for i, a in enumerate(args):
             if a == "--graph" and i + 1 < len(args):
                 graph_path = args[i + 1]
-        gp = Path(graph_path).resolve()
+        gp = Path(graph_path).absolute()
         G = _load_cli_graph(gp)
         nid, refusal = _resolve_single_node(G, label)
         if nid is None:
@@ -3181,7 +3183,8 @@ def dispatch_command(cmd: str) -> None:
                 "continuing with best-effort visualization",
                 file=sys.stderr,
             )
-        _raw = json.loads(graph_json.read_text(encoding="utf-8"))
+        from graphify.paths import read_graph_json
+        _raw = read_graph_json(graph_json, allow_oversized_legacy=True)
         _directed = bool(_raw.get("directed", False))
         G = build_from_json(_raw, directed=_directed)
         print(f"Graph: {G.number_of_nodes()} nodes, {G.number_of_edges()} edges")
@@ -3701,7 +3704,8 @@ def dispatch_command(cmd: str) -> None:
                 raise RuntimeError(
                     f"graph.json {p} is {size} bytes, exceeds {_MERGE_MAX_BYTES}-byte cap"
                 )
-            data = json.loads(path_obj.read_text(encoding="utf-8"))
+            from graphify.paths import read_graph_json
+            data = read_graph_json(path_obj)
             # A committed raw (--no-cluster) graph stores edges under "edges";
             # parse via the shared links/edges-normalizing loader (#2212).
             from graphify.paths import load_node_link_graph as _lnlg
@@ -3731,7 +3735,11 @@ def dispatch_command(cmd: str) -> None:
             if _ts is not None and _tt is not None:
                 _link["source"], _link["target"] = _ts, _tt
         from graphify.paths import write_json_atomic
-        write_json_atomic(_current_path, out_data, compact=True)
+        from graphify.saved_graph import is_managed_graph_path, publish_graph_json
+        if is_managed_graph_path(_current_path):
+            publish_graph_json(_current_path, out_data)
+        else:
+            write_json_atomic(_current_path, out_data, compact=True)
         sys.exit(0)
 
     elif cmd == "merge-graphs":
@@ -3768,13 +3776,14 @@ def dispatch_command(cmd: str) -> None:
         # node that survives the merge (by id), so a subsequent cluster-only
         # run remaps against the clustering its labels were actually built
         # from. Per-source ids stay available in `local_community` regardless.
+        from graphify.paths import read_graph_json
         previous_community: dict[str, int] = {}
         if previous_path is not None:
             if not previous_path.exists():
                 print(f"error: --previous file not found: {previous_path}", file=sys.stderr)
                 sys.exit(1)
             try:
-                _prev_raw = json.loads(previous_path.read_text(encoding="utf-8"))
+                _prev_raw = read_graph_json(previous_path)
             except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
                 print(f"error: --previous file is not readable JSON: {previous_path} ({e})", file=sys.stderr)
                 sys.exit(1)
@@ -3790,7 +3799,7 @@ def dispatch_command(cmd: str) -> None:
                 print(f"error: not found: {gp}", file=sys.stderr)
                 sys.exit(1)
             _enforce_graph_size_cap_or_exit(gp)
-            data = json.loads(gp.read_text(encoding="utf-8"))
+            data = read_graph_json(gp)
             # Normalize edges/links key before loading — graphify writes "links"
             # via node_link_data but older runs may have used "edges" (#738).
             if "links" not in data and "edges" in data:
@@ -3928,7 +3937,11 @@ def dispatch_command(cmd: str) -> None:
         out_data["hyperedges"] = merged.graph.get("hyperedges", [])
         out_path.parent.mkdir(parents=True, exist_ok=True)
         from graphify.paths import write_json_atomic as _wja
-        _wja(out_path, out_data, compact=True)
+        from graphify.saved_graph import is_managed_graph_path, publish_graph_json
+        if is_managed_graph_path(out_path):
+            publish_graph_json(out_path, out_data)
+        else:
+            _wja(out_path, out_data, compact=True)
         unified = input_node_total - merged.number_of_nodes()
         if unified > 0:
             print(f"  unified {unified} external node(s) shared across repos")
@@ -4133,7 +4146,8 @@ def dispatch_command(cmd: str) -> None:
             else:
                 print(f"error: {_cap_err}", file=sys.stderr)
                 sys.exit(1)
-        _raw = json.loads(graph_path.read_text(encoding="utf-8"))
+        from graphify.paths import read_graph_json
+        _raw = read_graph_json(graph_path, allow_oversized_legacy=subcmd == "html")
         if "links" not in _raw and "edges" in _raw:
             _raw = dict(_raw, links=_raw["edges"])
         if isinstance(_raw.get("nodes"), list) and isinstance(_raw.get("links"), list):
@@ -4654,6 +4668,9 @@ def dispatch_command(cmd: str) -> None:
         # --force: full scan, not the manifest-gated incremental diff — a warm
         # unchanged tree would otherwise dispatch zero files (#1894).
         incremental_mode = incremental_mode and not force
+        if not incremental_mode:
+            from graphify.saved_graph import check_graph_predecessor
+            check_graph_predecessor(existing_graph_path)
         # #2923/#3125: --force --code-only must NOT drop the existing semantic layer.
         # The AST pass is fully replaced (full code re-scan, AST extraction on all
         # code files), but the semantic pass is skipped, so doc/paper/image nodes
@@ -5881,14 +5898,13 @@ def dispatch_command(cmd: str) -> None:
                     sys.exit(1)
             _backup(graphify_out)
             _invalidate_file_manifest_for_db_graph()
-            from graphify.paths import write_json_atomic as _write_json_atomic
+            from graphify.saved_graph import publish_graph_json
             from graphify.extract import RUN_ONLY_EXTRACTION_KEYS as _RUN_ONLY_KEYS
             # merge_raw_extraction above has consumed them; graph.json must not
             # carry this run's absolute input paths.
-            _write_json_atomic(
+            publish_graph_json(
                 graph_json_path,
                 {k: v for k, v in merged.items() if k not in _RUN_ONLY_KEYS},
-                compact=True,
             )
             try:
                 # Record the scan root so a later build_merge / update runbook can

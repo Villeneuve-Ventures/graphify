@@ -10,7 +10,19 @@ Dispatch one `@mention` per chunk — ALL in the same response:
 @agent Chunk 2 of TOTAL_CHUNKS: [next chunk]
 ```
 
-Wait for all agents to return. Parse each response as JSON. Accumulate nodes/edges/hyperedges across all results and write to `graphify-out/.graphify_semantic_new.json`. If the `@agent` path cannot write chunk files, fall back to the serial path that writes each `graphify-out/.graphify_chunk_NN.json` before merge.
+Wait for all agents to return their JSON inline.
+
+@@INLINE_STAGE@@
+
+If direct staging cannot be used for these valid responses, the parent may
+stage each as a regular numbered file `graphify-out/.graphify_chunk_NN.json`.
+Each file contains the corresponding chunk object, with its own top-level
+`batch_id` in addition to `files` and `result`. Read each file back and
+register its numbered basename in the current
+`graphify-out/.graphify_completed_chunks.json`, in the form
+`{"batch_id":"current B0 batch_id","chunks":[".graphify_chunk_01.json"]}`.
+Run the same B3 command. This fallback still requires a valid result for every
+source.
 
 Subagent prompt template:
 

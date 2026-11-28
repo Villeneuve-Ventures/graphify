@@ -715,8 +715,16 @@ def nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s)
 
 
-def read_graph_json(path) -> dict:
-    """A graph file's data with one copy of each string its rows repeat."""
+def read_graph_json(path: str | Path, *, allow_oversized_legacy: bool = False) -> dict:
+    """Load verified graph bytes with repeated strings shared between rows.
+
+    Raises GraphIntegrityError for a managed graph with an invalid or missing
+    receipt. Input without a managed marker or receipt follows the legacy read
+    policy. Only callers that already permit oversized legacy graphs should
+    pass allow_oversized_legacy.
+    """
+    from graphify.saved_graph import read_graph_snapshot
+
     shared: dict[str, str] = {}
 
     def share(row: dict) -> dict:
@@ -725,7 +733,9 @@ def read_graph_json(path) -> dict:
                 row[field] = shared.setdefault(value, value)
         return row
 
-    return json.loads(Path(path).read_text(encoding="utf-8"), object_hook=share)
+    return read_graph_snapshot(
+        path, object_hook=share, allow_oversized_legacy=allow_oversized_legacy,
+    )
 
 
 def consumed(rows: list):
@@ -774,16 +784,14 @@ def load_node_link_graph(path_or_data):
     kwarg, not the missing key. Normalize before parsing, same idiom as
     affected.py/serve.py.
 
-    Accepts a path (size-cap-checked via the security module, then parsed)
-    or an already-parsed dict (no size check — the caller owns any cap).
+    A path is size-checked and its managed receipt is verified on the bytes
+    parsed. For an already-parsed dict the caller owns input admission.
     """
     from networkx.readwrite import json_graph
     data = path_or_data
     owned = not isinstance(data, dict)
     if owned:
         p = Path(data)
-        from graphify.security import check_graph_file_size_cap  # lazy: security imports paths
-        check_graph_file_size_cap(p)
         data = read_graph_json(p)
     if isinstance(data, dict) and "links" not in data and "edges" in data:
         data = dict(data, links=data["edges"])
