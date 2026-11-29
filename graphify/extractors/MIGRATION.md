@@ -57,6 +57,28 @@ wrapper/configuration migration requires a separately coordinated batch.
 5. **Zero test edits** outside `tests/test_extractors_registry.py`. The
    untouched language tests passing IS the proof of behavior preservation.
 
+### Import-direction enforcement
+
+`make extractor-import-check` runs the stdlib AST guard `GRA-IMPORT-001` over
+every `.py` and `.pyi` file under `graphify/extractors/`, without importing the
+scanned code. `tests/test_extractor_import_guard.py` also scans the real source
+tree in the existing complete pytest suite, so local full validation and CI's
+pytest shards enforce invariant 4. The dedicated command is a cheap focused
+check; it does not establish PR readiness or replace validation routing.
+
+The guard checks static `import` and `from ... import` statements in every AST
+branch. It resolves relative imports and checks imports inside functions,
+`TYPE_CHECKING` branches and stubs. Dynamic calls, including the engine’s
+`importlib.import_module(config.ts_module)`, are outside its scope.
+Read, traversal, parse, missing-scope or empty-scope failures are checker errors,
+never clean scans. Exit codes are 0 clean, 1 violations and 2 checker errors.
+
+Repair a violation at the helper's owner: classify and move the helper to a
+shared or private extractor module, then import it directly. Preserve the facade
+re-export and the same function objects in the facade and registry. Run the guard,
+the facade/registry identity tests and a direct-module import regression for the
+affected owner. Moving the facade import into a function does not fix the direction.
+
 ## Helper classification
 
 For every `_name` your function references that is defined OUTSIDE it:
