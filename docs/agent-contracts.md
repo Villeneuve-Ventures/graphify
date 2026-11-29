@@ -50,7 +50,7 @@ links are proof locations, not an additional universal test gate.
 Extractor implementation dependencies follow
 [MIGRATION.md invariant 4](../graphify/extractors/MIGRATION.md#invariants-non-negotiable):
 the facade may re-export extractor objects, but extractors must not import the
-facade. `make extractor-import-check` checks this direction without importing
+facade. `make extractor-import-check` checks static import statements without executing
 source. [Guard regressions](../tests/test_extractor_import_guard.py) enforce it
 in complete pytest runs; [registry tests](../tests/test_extractors_registry.py)
 check that facade and registry re-exports preserve object identity. See the
