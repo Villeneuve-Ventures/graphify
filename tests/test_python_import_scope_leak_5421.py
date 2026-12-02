@@ -76,3 +76,23 @@ def test_own_function_local_import_still_resolves_correctly(tmp_path: Path):
     helper_target_ids = _node_ids(result, "target()", "pkg/helper.py")
 
     assert caller_targets & helper_target_ids, "caller's own local import must still resolve correctly"
+
+
+def test_nested_defaults_and_deferred_body_have_distinct_callers(tmp_path: Path):
+    helper = _write(tmp_path / "helper.py", "def target(): pass\ndef later(): pass\n")
+    mod = _write(
+        tmp_path / "mod.py",
+        "from helper import target as eager, later as deferred\n"
+        "def owner():\n"
+        "    async def nested(*, value: int = eager()):\n"
+        "        return deferred()\n"
+        "    return nested\n",
+    )
+    result = extract([helper, mod], root=tmp_path, cache_root=tmp_path)
+    owner_targets = _calls_targets(result, "owner()", "mod.py")
+    nested_targets = _calls_targets(result, "nested()", "mod.py")
+    eager = _node_ids(result, "target()", "helper.py")
+    deferred = _node_ids(result, "later()", "helper.py")
+    assert eager and deferred
+    assert owner_targets & (eager | deferred) == eager
+    assert nested_targets & (eager | deferred) == deferred

@@ -3412,6 +3412,29 @@ def _resolve_python_namespace_dir(module_name: str, current_path: Path, root: Pa
             return hit
     return None
 
+def _walk_python_own_scope(body):
+    """Visit calls and imports owned by this body, including nested function defaults."""
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        yield node
+        if node is not body and node.type == "function_definition":
+            parameters = node.child_by_field_name("parameters")
+            if parameters is not None:
+                for parameter in reversed(parameters.named_children):
+                    default = parameter.child_by_field_name("value")
+                    if default is not None:
+                        stack.append(default)
+            continue
+        if node is not body and node.type == "class_definition":
+            continue
+        if node.type == "lambda":
+            lambda_body = node.child_by_field_name("body")
+            stack.extend(reversed([child for child in node.children if child != lambda_body]))
+            continue
+        stack.extend(reversed(node.children))
+
+
 def _python_top_level_function_bodies(path: Path, root_node, source: bytes) -> list[tuple[str, object]]:
     """``(plain caller id, body)`` for every top-level ``def`` and every method of
     a top-level class, decorated or not.
@@ -3501,7 +3524,7 @@ def _collect_python_symbol_resolution_facts(
         # which guards the separate raw_calls direct-call fallback for #5229).
         import_scope_by_node_id: dict[int, str] = {}
         for scope_source_id, body in top_level_bodies:
-            for node in _walk_python_tree(body):
+            for node in _walk_python_own_scope(body):
                 if node.type == "import_from_statement":
                     import_scope_by_node_id[node.id] = scope_source_id
 
@@ -3604,7 +3627,7 @@ def _collect_python_symbol_resolution_facts(
 
         param_shadowed = _python_param_shadow_checker(source)
         for source_id, body in top_level_bodies:
-            for node in _walk_python_tree(body):
+            for node in _walk_python_own_scope(body):
                 imported_name = _python_call_identifier(node, source)
                 if imported_name is None:
                     continue
