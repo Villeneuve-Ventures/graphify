@@ -34,6 +34,17 @@ def test_anthropic_in_all_extra():
     assert any("anthropic" in dep for dep in extras["all"]), "[all] must include anthropic"
 
 
+def test_pdf_and_video_security_floors():
+    """Keep the published extras and uv development tools above the affected releases."""
+    data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    extras = data["project"]["optional-dependencies"]
+    for extra in ("pdf", "all"):
+        assert "pypdf>=7.2.0" in extras[extra]
+    for extra in ("video", "all"):
+        assert "filelock>=4.3.0" in extras[extra]
+    assert "filelock>=4.3.0" in data["tool"]["uv"]["constraint-dependencies"]
+
+
 def test_backend_pkg_hint_points_at_uv_tool_and_extra():
     msg = _backend_pkg_hint("anthropic", "anthropic")
     assert "uv tool install" in msg
